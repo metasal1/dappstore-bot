@@ -1,0 +1,13 @@
+{
+  "name": "dappstore-bot",
+  "version": "1.0.0",
+  "description": "Seeker dApp Store monitor — alerts Telegram when new apps are listed",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {}
+}
