@@ -1,27 +1,22 @@
 # Seeker dApp Store Monitor
 
-Polls `dappstore.solanamobile.com/graphql` every 30 minutes and sends a Telegram alert (with icon photo) when new apps are listed on the Solana Seeker dApp Store.
+Polls `dappstore.solanamobile.com/graphql` every **30 minutes** and sends Telegram alerts when new apps are listed.
 
-## Environment Variables
+## Cloudflare Workers (production)
 
-| Variable | Required | Default | Description |
-|---|---|---|---|
-| `TELEGRAM_BOT_TOKEN` | ✅ | — | Telegram bot token |
-| `TELEGRAM_CHAT_ID` | ❌ | `-1003892347300` | Telegram chat/group ID |
-| `POLL_INTERVAL_MS` | ❌ | `1800000` | Poll interval in ms (default 30 min) |
-| `STATE_FILE` | ❌ | `/data/known-apps.json` | Path to state JSON (use Railway volume at `/data`) |
+- Worker: https://dappstore-bot.gm-4e8.workers.dev
+- Cron: `*/30 * * * *`
+- State: KV `STATE`
 
-## Railway Deploy
+```bash
+npx wrangler secret put TELEGRAM_BOT_TOKEN
+npx wrangler secret put TELEGRAM_CHAT_ID
+npx wrangler secret put RUN_SECRET
+npm run deploy
 
-1. Connect this repo to a new Railway service
-2. Add a **Volume** mounted at `/data` (for state persistence)
-3. Set `TELEGRAM_BOT_TOKEN` env var
-4. Deploy — it runs immediately on boot, then every 30 min
+# manual poll
+curl -X POST https://dappstore-bot.gm-4e8.workers.dev/poll \
+  -H "Authorization: Bearer $RUN_SECRET"
+```
 
-## How it works
-
-- Queries the Solana dApp Store GraphQL directly (same query as seekertracker.com)
-- Paginates through all 12 categories with `first: 20` per page
-- Compares against known state — sends 1 Telegram message per new app
-- Downloads app icon and sends as photo with full details card
-- State persists to `/data/known-apps.json` (Railway volume)
+First poll **bootstraps** known apps (no spam). Later polls alert only on net-new packages.

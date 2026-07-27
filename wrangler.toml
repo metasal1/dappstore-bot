@@ -1,0 +1,14 @@
+name = "dappstore-bot"
+main = "src/index.js"
+compatibility_date = "2025-05-01"
+workers_dev = true
+account_id = "4e8d1e0f981ddd5939a1e74aa536d38b"
+
+# every 30 minutes
+[triggers]
+crons = ["*/30 * * * *"]
+
+[[kv_namespaces]]
+binding = "STATE"
+id = "30e1842701e744efa9e71da7c4717917"
+preview_id = "9aee2355027a45978f920528b3e4db2a"
