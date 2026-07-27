@@ -106,6 +106,27 @@ async function fetchAllDapps() {
   return categoryMap;
 }
 
+function flattenCatalog(categoryMap) {
+  const current = {};
+  for (const [, cat] of categoryMap) {
+    for (const app of cat.apps) {
+      if (app.androidPackage && !current[app.androidPackage]) {
+        current[app.androidPackage] = {
+          name: app.lastRelease?.displayName || app.androidPackage,
+          subtitle: app.lastRelease?.subtitle || "",
+          publisher: app.lastRelease?.publisherDetails?.name || "",
+          website: app.lastRelease?.publisherDetails?.website || "",
+          version: app.lastRelease?.androidDetails?.version || "",
+          icon: app.lastRelease?.icon?.uri || "",
+          category: cat.category.name,
+          updatedOn: app.lastRelease?.updatedOn || "",
+        };
+      }
+    }
+  }
+  return current;
+}
+
 function normalizeXHandle(raw) {
   if (!raw) return null;
   const trimmed = String(raw).trim().replace(/^@+/, "");
@@ -170,10 +191,10 @@ async function tgApi(token, method, body) {
 
 async function sendTelegram(env, caption, photoUrl) {
   const token = env.TELEGRAM_BOT_TOKEN;
-  const chatId = env.TELEGRAM_CHAT_ID || "-1003892347300";
+  const chatId = env.TELEGRAM_CHAT_ID || "-1003586799446";
   if (!token) {
     console.log("[TG skipped - no token]");
-    return;
+    return { ok: false, error: "no token" };
   }
 
   if (photoUrl) {
@@ -184,7 +205,7 @@ async function sendTelegram(env, caption, photoUrl) {
         caption,
         parse_mode: "HTML",
       });
-      if (result.ok) return;
+      if (result.ok) return result;
       console.error("sendPhoto failed:", result.description);
     } catch (e) {
       console.error("Photo error:", e.message);
@@ -198,6 +219,40 @@ async function sendTelegram(env, caption, photoUrl) {
     disable_web_page_preview: true,
   });
   if (!result.ok) console.error("sendMessage failed:", result.description);
+  return result;
+}
+
+function escapeHtml(s) {
+  return String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+async function buildCaption(app, pkg, totalApps, note) {
+  const xProfile = await resolveXProfile(app.website);
+  let caption = "🆕 <b>New app on Seeker dApp Store!</b>\n\n";
+  caption += "📱 <b>" + escapeHtml(app.name) + "</b>\n";
+  if (app.subtitle) caption += "<i>" + escapeHtml(app.subtitle) + "</i>\n";
+  caption += "\n";
+  if (app.category) caption += "🗂 <b>Category:</b> " + escapeHtml(app.category) + "\n";
+  if (app.publisher) caption += "🏢 <b>Publisher:</b> " + escapeHtml(app.publisher) + "\n";
+  if (app.version) caption += "🔖 <b>Version:</b> " + escapeHtml(app.version) + "\n";
+  if (app.website) caption += '🌐 <b>Website:</b> <a href="' + app.website + '">Visit</a>\n';
+  if (xProfile?.handle) {
+    caption += '𝕏 <b>X:</b> <a href="' + xProfile.url + '">@' + xProfile.handle + "</a>\n";
+  }
+  caption += "📦 <b>Package:</b> <code>" + escapeHtml(pkg) + "</code>\n\n";
+  caption +=
+    '🔗 <a href="https://seekertracker.com/apps?app=' +
+    encodeURIComponent(pkg) +
+    '">View on SeekerTracker</a>';
+  if (totalApps) {
+    caption += '  ·  <a href="https://seekertracker.com/apps">All ' + totalApps + " apps</a>";
+  }
+  if (note) caption += "\n<i>" + note + "</i>";
+  return caption;
 }
 
 async function loadState(env) {
@@ -211,38 +266,21 @@ async function loadState(env) {
 }
 
 async function saveState(env, data) {
-  await env.STATE.put(STATE_KEY, JSON.stringify(data));
+  // strip updatedOn before save
+  const clean = {};
+  for (const [pkg, info] of Object.entries(data)) {
+    const { updatedOn, ...rest } = info || {};
+    clean[pkg] = rest;
+  }
+  await env.STATE.put(STATE_KEY, JSON.stringify(clean));
 }
 
 async function poll(env, opts = {}) {
   const startedAt = new Date().toISOString();
   console.log(`[${startedAt}] Polling dappstore.solanamobile.com...`);
 
-  let categoryMap;
-  try {
-    categoryMap = await fetchAllDapps();
-  } catch (e) {
-    console.error("fetchAllDapps failed:", e.message);
-    return { ok: false, error: e.message };
-  }
-
-  const current = {};
-  for (const [, cat] of categoryMap) {
-    for (const app of cat.apps) {
-      if (app.androidPackage && !current[app.androidPackage]) {
-        current[app.androidPackage] = {
-          name: app.lastRelease?.displayName || app.androidPackage,
-          subtitle: app.lastRelease?.subtitle || "",
-          publisher: app.lastRelease?.publisherDetails?.name || "",
-          website: app.lastRelease?.publisherDetails?.website || "",
-          version: app.lastRelease?.androidDetails?.version || "",
-          icon: app.lastRelease?.icon?.uri || "",
-          category: cat.category.name,
-        };
-      }
-    }
-  }
-
+  const categoryMap = await fetchAllDapps();
+  const current = flattenCatalog(categoryMap);
   const totalApps = Object.keys(current).length;
   console.log(`Fetched ${totalApps} apps from ${categoryMap.size} categories`);
 
@@ -250,7 +288,6 @@ async function poll(env, opts = {}) {
   const knownCount = Object.keys(known).length;
   const isBootstrap = knownCount === 0 && !opts.forceAlert;
 
-  // First run: seed state without spamming every app as "new"
   if (isBootstrap) {
     await saveState(env, current);
     console.log(`Bootstrap: seeded ${totalApps} apps (no alerts)`);
@@ -263,36 +300,10 @@ async function poll(env, opts = {}) {
 
   if (newApps.length > 0) {
     console.log(`🆕 ${newApps.length} new app(s)!`);
-    // Cap alerts per tick to avoid TG flood
     const batch = newApps.slice(0, 20);
     for (const app of batch) {
       console.log(`  + ${app.name} (${app.pkg})`);
-      const xProfile = await resolveXProfile(app.website);
-
-      let caption = "🆕 <b>New app on Seeker dApp Store!</b>\n\n";
-      caption += "📱 <b>" + escapeHtml(app.name) + "</b>\n";
-      if (app.subtitle) caption += "<i>" + escapeHtml(app.subtitle) + "</i>\n";
-      caption += "\n";
-      if (app.category) caption += "🗂 <b>Category:</b> " + escapeHtml(app.category) + "\n";
-      if (app.publisher) caption += "🏢 <b>Publisher:</b> " + escapeHtml(app.publisher) + "\n";
-      if (app.version) caption += "🔖 <b>Version:</b> " + escapeHtml(app.version) + "\n";
-      if (app.website)
-        caption += '🌐 <b>Website:</b> <a href="' + app.website + '">Visit</a>\n';
-      if (xProfile?.handle)
-        caption +=
-          "𝕏 <b>X:</b> <a href=\"" +
-          xProfile.url +
-          '">@' +
-          xProfile.handle +
-          "</a>\n";
-      caption += "📦 <b>Package:</b> <code>" + escapeHtml(app.pkg) + "</code>\n\n";
-      caption +=
-        '🔗 <a href="https://seekertracker.com/apps?app=' +
-        encodeURIComponent(app.pkg) +
-        '">View on SeekerTracker</a>';
-      caption +=
-        '  ·  <a href="https://seekertracker.com/apps">All ' + totalApps + " apps</a>";
-
+      const caption = await buildCaption(app, app.pkg, totalApps);
       await sendTelegram(env, caption, app.icon || null);
     }
     if (newApps.length > batch.length) {
@@ -310,19 +321,41 @@ async function poll(env, opts = {}) {
   return { ok: true, totalApps, newApps: newApps.length, known: Object.keys(known).length };
 }
 
-function escapeHtml(s) {
-  return String(s)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+/** Backfill TG posts for apps with updatedOn after `sinceIso` (gap after Railway died). */
+async function backfillSince(env, sinceIso) {
+  const categoryMap = await fetchAllDapps();
+  const current = flattenCatalog(categoryMap);
+  const candidates = Object.entries(current)
+    .filter(([, info]) => (info.updatedOn || "") > sinceIso)
+    .sort((a, b) => (a[1].updatedOn || "").localeCompare(b[1].updatedOn || ""));
+
+  let sent = 0;
+  const names = [];
+  for (const [pkg, app] of candidates) {
+    if (/lumena/i.test(app.name || "")) continue;
+    const caption = await buildCaption(app, pkg, Object.keys(current).length, "backfill after Lumena");
+    await sendTelegram(env, caption, app.icon || null);
+    sent++;
+    names.push(app.name);
+  }
+
+  const known = await loadState(env);
+  Object.assign(known, current);
+  await saveState(env, known);
+  return { ok: true, since: sinceIso, candidates: candidates.length, sent, names };
+}
+
+function checkAuth(request, env) {
+  const auth = request.headers.get("authorization") || "";
+  const secret = auth.replace(/^Bearer\s+/i, "").trim();
+  return Boolean(secret && secret === env.RUN_SECRET);
 }
 
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
-    if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
+    if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/status")) {
       const known = await loadState(env);
       return Response.json({
         ok: true,
@@ -334,15 +367,25 @@ export default {
     }
 
     if (request.method === "POST" && url.pathname === "/poll") {
-      const auth = request.headers.get("authorization") || "";
-      const secret = auth.replace(/^Bearer\s+/i, "");
-      if (!secret || secret !== env.RUN_SECRET) {
-        return new Response("Unauthorized", { status: 401 });
-      }
+      if (!checkAuth(request, env)) return new Response("Unauthorized", { status: 401 });
       try {
         const result = await poll(env, {
           forceAlert: url.searchParams.get("force") === "1",
         });
+        return Response.json(result);
+      } catch (e) {
+        return Response.json(
+          { ok: false, error: e instanceof Error ? e.message : String(e) },
+          { status: 500 }
+        );
+      }
+    }
+
+    if (request.method === "POST" && url.pathname === "/backfill") {
+      if (!checkAuth(request, env)) return new Response("Unauthorized", { status: 401 });
+      const since = url.searchParams.get("since") || "2026-07-23T12:03:37.117Z";
+      try {
+        const result = await backfillSince(env, since);
         return Response.json(result);
       } catch (e) {
         return Response.json(
